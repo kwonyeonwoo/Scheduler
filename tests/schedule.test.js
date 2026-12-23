@@ -5,8 +5,10 @@ import {
   MAX_MONTHLY_HOURS,
   MAX_WEEKLY_HOURS,
   WAGES,
+  applyDateRangeSchedule,
   calculateMonth,
   clampHours,
+  clearMonthExceptions,
   getEndTime,
   getWeeklyLimit,
   isIntensiveWorkDate,
@@ -166,3 +168,40 @@ test('estimated wage follows the selected 2026 on-campus or off-campus rate', ()
 test('future Korean lunar holidays are calculated beyond the old 2026 table', () => {
   assert.ok(getHoliday('2027-02-06'));
 });
+
+test('applyDateRangeSchedule with useDefaultHours restores weekday defaults without overwriting with fixed hours', () => {
+  const base = normalizeSchedule({
+    defaults: { 0: 0, 1: 4, 2: 6, 3: 0, 4: 5, 5: 4, 6: 0 },
+    exceptions: { '2026-07-06': 8, '2026-07-07': 8 },
+  });
+  const updated = applyDateRangeSchedule(base, {
+    rangeStart: '2026-07-06',
+    rangeEnd: '2026-07-09',
+    asOff: false,
+    useDefaultHours: true,
+    rangeHours: 8,
+    rangeStartTime: '10:00',
+    rangeLunch: '0.5',
+    weekdaysOnly: true,
+  });
+  assert.ok(updated);
+  assert.equal(updated.exceptions['2026-07-06'], undefined);
+  assert.equal(updated.exceptions['2026-07-07'], undefined);
+  assert.equal(updated.startExceptions['2026-07-06'], '10:00');
+  const calc = calculateMonth(updated, new Date(2026, 6, 1));
+  assert.equal(calc.days.find((d) => d?.dateKey === '2026-07-06').effectiveHours, 4);
+  assert.equal(calc.days.find((d) => d?.dateKey === '2026-07-07').effectiveHours, 6);
+  assert.equal(calc.days.find((d) => d?.dateKey === '2026-07-08').effectiveHours, 0);
+  assert.equal(calc.days.find((d) => d?.dateKey === '2026-07-09').effectiveHours, 5);
+});
+
+test('clearMonthExceptions resets only the target month so weekday defaults take effect', () => {
+  const base = normalizeSchedule({
+    defaults: { 0: 0, 1: 4, 2: 4, 3: 4, 4: 4, 5: 4, 6: 0 },
+    exceptions: { '2026-07-06': 8, '2026-08-03': 8 },
+  });
+  const cleared = clearMonthExceptions(base, 2026, 6);
+  assert.equal(cleared.exceptions['2026-07-06'], undefined);
+  assert.equal(cleared.exceptions['2026-08-03'], 8);
+});
+

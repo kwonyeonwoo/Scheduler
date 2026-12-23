@@ -10,9 +10,10 @@ import {
   MAX_MONTHLY_HOURS,
   MAX_WEEKLY_HOURS,
   SEMESTER_MAX_HOURS,
+  applyDateRangeSchedule,
   calculateMonth,
   clampHours,
-  isValidIsoDate,
+  clearMonthExceptions,
   normalizeSchedule,
   normalizeTime,
 } from './lib/schedule';
@@ -50,6 +51,7 @@ export default function SchedulerPage() {
   const [viewMode, setViewMode] = useState('personal');
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd, setRangeEnd] = useState('');
+  const [rangeUseDefaults, setRangeUseDefaults] = useState(true);
   const [rangeHours, setRangeHours] = useState(8);
   const [rangeStartTime, setRangeStartTime] = useState('09:00');
   const [rangeLunch, setRangeLunch] = useState('1.0');
@@ -293,33 +295,43 @@ export default function SchedulerPage() {
       });
   };
 
+  const applyDefaultsToCurrentMonth = (closeMobile = false) => {
+    const cleared = clearMonthExceptions(stateRef.current, year, month);
+    saveState({
+      exceptions: cleared.exceptions,
+      startExceptions: cleared.startExceptions,
+      lunchExceptions: cleared.lunchExceptions,
+    });
+    setSyncError('');
+    if (closeMobile) setMobileEntryOpen(false);
+  };
+
   const applyDateRange = (asOff = false, closeMobile = false) => {
-    if (!isValidIsoDate(rangeStart) || !isValidIsoDate(rangeEnd) || rangeStart > rangeEnd) {
+    if (!asOff && rangeUseDefaults && !rangeStart && !rangeEnd) {
+      applyDefaultsToCurrentMonth(closeMobile);
+      return;
+    }
+
+    const updated = applyDateRangeSchedule(stateRef.current, {
+      rangeStart,
+      rangeEnd,
+      asOff,
+      useDefaultHours: rangeUseDefaults,
+      rangeHours,
+      rangeStartTime,
+      rangeLunch,
+      weekdaysOnly,
+    });
+    if (!updated) {
       setSyncError('시작일과 종료일을 올바르게 선택해 주세요.');
       return;
     }
 
-    const validStartTime = normalizeTime(rangeStartTime, '09:00');
-    const exceptions = { ...state.exceptions };
-    const startExceptions = { ...state.startExceptions };
-    const lunchExceptions = { ...state.lunchExceptions };
-    const cursor = new Date(`${rangeStart}T00:00:00`);
-    const end = new Date(`${rangeEnd}T00:00:00`);
-    let applied = 0;
-
-    while (cursor <= end && applied < 120) {
-      const dayOfWeek = cursor.getDay();
-      if (!weekdaysOnly || (dayOfWeek !== 0 && dayOfWeek !== 6)) {
-        const dateKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
-        exceptions[dateKey] = asOff ? 0 : clampHours(rangeHours);
-        startExceptions[dateKey] = validStartTime;
-        lunchExceptions[dateKey] = rangeLunch;
-        applied += 1;
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    saveState({ exceptions, startExceptions, lunchExceptions });
+    saveState({
+      exceptions: updated.exceptions,
+      startExceptions: updated.startExceptions,
+      lunchExceptions: updated.lunchExceptions,
+    });
     setSyncError('');
     if (closeMobile) setMobileEntryOpen(false);
   };
@@ -480,7 +492,10 @@ export default function SchedulerPage() {
               </div>
 
               <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-4 shadow">
-                <h3 className="text-xs font-black text-slate-700 uppercase tracking-widest">요일별 기본시간</h3>
+                <div>
+                  <h3 className="text-xs font-black text-slate-700 uppercase tracking-widest">요일별 기본시간</h3>
+                  <p className="mt-1 text-[10px] text-slate-500">날짜를 선택하지 않아도 자동 저장되어 달력에 반영됩니다.</p>
+                </div>
                 <div className="space-y-3">
                   {DAYS_KOREAN.map((day, idx) => (
                     <div key={day} className="flex items-center justify-between">
@@ -498,10 +513,36 @@ export default function SchedulerPage() {
                     </div>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => applyDefaultsToCurrentMonth(false)}
+                  className="w-full rounded-xl bg-blue-50 border border-blue-200 py-2.5 text-[10px] font-black text-blue-700 hover:bg-blue-100"
+                >
+                  이번 달에 기본시간 전체 적용
+                </button>
               </div>
 
               <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-4 shadow">
-                <h3 className="text-xs font-black text-slate-700 uppercase tracking-widest">빠른 일정 입력</h3>
+                <div>
+                  <h3 className="text-xs font-black text-slate-700 uppercase tracking-widest">빠른 일정 입력 (선택)</h3>
+                  <p className="mt-1 text-[10px] text-slate-500">특정 기간만 일괄 변경할 때 사용하세요.</p>
+                </div>
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setRangeUseDefaults(true)}
+                    className={`rounded-lg py-1.5 text-[10px] font-black transition-all ${rangeUseDefaults ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600'}`}
+                  >
+                    요일별 기본시간
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRangeUseDefaults(false)}
+                    className={`rounded-lg py-1.5 text-[10px] font-black transition-all ${!rangeUseDefaults ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600'}`}
+                  >
+                    고정 시간 입력
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
                     <span className="text-[9px] text-slate-600">시작일</span>
@@ -512,11 +553,13 @@ export default function SchedulerPage() {
                     <input type="date" value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-[10px] text-slate-900" />
                   </label>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="space-y-1">
-                    <span className="text-[9px] text-slate-600">시간</span>
-                    <input type="number" min="0" max="8" step="0.5" value={rangeHours} onChange={(e) => setRangeHours(clampHours(e.target.value))} className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-[10px] text-slate-900" />
-                  </label>
+                <div className={`grid gap-2 ${rangeUseDefaults ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  {!rangeUseDefaults && (
+                    <label className="space-y-1">
+                      <span className="text-[9px] text-slate-600">시간</span>
+                      <input type="number" min="0" max="8" step="0.5" value={rangeHours} onChange={(e) => setRangeHours(clampHours(e.target.value))} className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-[10px] text-slate-900" />
+                    </label>
+                  )}
                   <label className="space-y-1">
                     <span className="text-[9px] text-slate-600">시작</span>
                     <input type="time" value={rangeStartTime} onChange={(e) => setRangeStartTime(e.target.value)} className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-[10px] text-slate-900" />
@@ -535,7 +578,7 @@ export default function SchedulerPage() {
                   평일에만 적용
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => applyDateRange(false)} className="rounded-xl bg-blue-600 py-2.5 text-[10px] font-black hover:bg-blue-500">근무 적용</button>
+                  <button type="button" onClick={() => applyDateRange(false)} className="rounded-xl bg-blue-600 py-2.5 text-[10px] font-black text-white hover:bg-blue-500">근무 적용</button>
                   <button type="button" onClick={() => applyDateRange(true)} className="rounded-xl bg-slate-100 border border-slate-300 py-2.5 text-[10px] font-black text-red-600 hover:bg-slate-200">휴무 적용</button>
                 </div>
               </div>
@@ -694,7 +737,10 @@ export default function SchedulerPage() {
                 </section>
 
                 <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
-                  <h3 className="text-sm font-black">요일별 기본시간</h3>
+                  <div>
+                    <h3 className="text-sm font-black">요일별 기본시간</h3>
+                    <p className="mt-1 text-xs text-slate-500">날짜를 입력하지 않아도 자동 저장되어 달력에 반영됩니다.</p>
+                  </div>
                   <div className="grid grid-cols-1 gap-2">
                     {DAYS_KOREAN.map((day, idx) => (
                       <label key={day} className="flex min-h-12 items-center justify-between rounded-xl bg-slate-50 px-4">
@@ -712,10 +758,29 @@ export default function SchedulerPage() {
                       </label>
                     ))}
                   </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => applyDefaultsToCurrentMonth(true)}
+                      className="min-h-12 rounded-2xl bg-blue-50 border border-blue-200 px-3 text-xs font-black text-blue-700"
+                    >
+                      이번 달에 기본시간 적용
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileEntryOpen(false)}
+                      className="min-h-12 rounded-2xl bg-slate-900 px-3 text-xs font-black text-white"
+                    >
+                      날짜 없이 완료
+                    </button>
+                  </div>
                 </section>
 
                 <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
-                  <h3 className="text-sm font-black">날짜 선택</h3>
+                  <div>
+                    <h3 className="text-sm font-black">특정 기간 일괄 적용 (선택)</h3>
+                    <p className="mt-1 text-xs text-slate-500">날짜를 비워 두고 아래 근무로 적용을 눌러도 요일별 기본시간이 반영됩니다.</p>
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-2">
                       <span className="text-xs font-bold text-slate-600">시작일</span>
@@ -733,11 +798,33 @@ export default function SchedulerPage() {
                 </section>
 
                 <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
-                  <h3 className="text-sm font-black">근무시간 선택</h3>
-                  <label className="block space-y-2">
-                    <span className="text-xs font-bold text-slate-600">근무시간</span>
-                    <input type="number" min="0" max="8" step="0.5" value={rangeHours} onChange={(e) => setRangeHours(clampHours(e.target.value))} className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base font-bold" />
-                  </label>
+                  <h3 className="text-sm font-black">근무시간 방식</h3>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRangeUseDefaults(true)}
+                      className={`min-h-11 rounded-xl text-xs font-black transition-all ${rangeUseDefaults ? 'bg-blue-600 text-white shadow' : 'text-slate-600'}`}
+                    >
+                      요일별 기본시간 사용
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRangeUseDefaults(false)}
+                      className={`min-h-11 rounded-xl text-xs font-black transition-all ${!rangeUseDefaults ? 'bg-blue-600 text-white shadow' : 'text-slate-600'}`}
+                    >
+                      고정 시간 직접 입력
+                    </button>
+                  </div>
+                  {rangeUseDefaults ? (
+                    <p className="rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-xs font-bold text-blue-700">
+                      선택한 기간의 각 날짜에 위에서 설정한 요일별 기본시간이 적용됩니다.
+                    </p>
+                  ) : (
+                    <label className="block space-y-2">
+                      <span className="text-xs font-bold text-slate-600">고정 근무시간</span>
+                      <input type="number" min="0" max="8" step="0.5" value={rangeHours} onChange={(e) => setRangeHours(clampHours(e.target.value))} className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base font-bold" />
+                    </label>
+                  )}
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-2">
                       <span className="text-xs font-bold text-slate-600">시작시간</span>
@@ -758,7 +845,9 @@ export default function SchedulerPage() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <button type="button" onClick={() => applyDateRange(true, true)} className="min-h-14 rounded-2xl border border-slate-300 bg-white text-sm font-black text-red-600">휴무로 적용</button>
-                  <button type="button" onClick={() => applyDateRange(false, true)} className="min-h-14 rounded-2xl bg-blue-600 text-sm font-black text-white shadow-lg shadow-blue-200">근무로 적용</button>
+                  <button type="button" onClick={() => applyDateRange(false, true)} className="min-h-14 rounded-2xl bg-blue-600 text-sm font-black text-white shadow-lg shadow-blue-200">
+                    {rangeUseDefaults ? '기본시간으로 적용' : '고정시간으로 적용'}
+                  </button>
                 </div>
               </div>
             </div>
