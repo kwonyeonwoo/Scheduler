@@ -8,6 +8,9 @@ export const WAGES = {
 };
 export const DAYS_KOREAN = ['일', '월', '화', '수', '목', '금', '토'];
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_24H_REGEX = /^\d{2}:\d{2}$/;
+
 export const EMPTY_SCHEDULE = {
   name: '',
   legacyId: null,
@@ -22,6 +25,49 @@ export const EMPTY_SCHEDULE = {
   lunchDefaults: { 0: '1.0', 1: '1.0', 2: '1.0', 3: '1.0', 4: '1.0', 5: '1.0', 6: '1.0' },
   lunchExceptions: {},
 };
+
+export function isValidIsoDate(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!ISO_DATE_REGEX.test(trimmed)) return false;
+  const [year, month, day] = trimmed.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month - 1
+    && parsed.getUTCDate() === day;
+}
+
+export function normalizeIsoDate(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return isValidIsoDate(trimmed) ? trimmed : '';
+}
+
+export function isValidTime(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!TIME_24H_REGEX.test(trimmed)) return false;
+  const [hours, minutes] = trimmed.split(':').map(Number);
+  return hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59;
+}
+
+export function normalizeTime(value, fallback = '09:00') {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (isValidTime(trimmed)) return trimmed;
+  const parts = trimmed.split(':');
+  if (parts.length === 2) {
+    const hours = Number(parts[0]);
+    const minutes = Number(parts[1]);
+    if (
+      Number.isInteger(hours) && Number.isInteger(minutes)
+      && hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59
+    ) {
+      return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+    }
+  }
+  return fallback;
+}
 
 export function clampHours(value) {
   const parsed = Number(value);
@@ -40,9 +86,9 @@ export function normalizeSchedule(data = {}) {
   return {
     name: typeof data.name === 'string' ? data.name : '',
     legacyId: typeof data.legacyId === 'string' ? data.legacyId : null,
-    semesterEndDate: typeof data.semesterEndDate === 'string' ? data.semesterEndDate : '',
+    semesterEndDate: normalizeIsoDate(data.semesterEndDate),
     intensiveWork: data.intensiveWork === true,
-    intensiveStartDate: typeof data.intensiveStartDate === 'string' ? data.intensiveStartDate : '',
+    intensiveStartDate: normalizeIsoDate(data.intensiveStartDate),
     workplaceType: data.workplaceType === 'onCampus' ? 'onCampus' : 'offCampus',
     defaults: Object.fromEntries(
       Object.entries(normalizeWeekMap(data.defaults, EMPTY_SCHEDULE.defaults))
@@ -51,8 +97,14 @@ export function normalizeSchedule(data = {}) {
     exceptions: Object.fromEntries(
       Object.entries(data.exceptions || {}).map(([key, value]) => [key, clampHours(value)])
     ),
-    startDefaults: normalizeWeekMap(data.startDefaults, EMPTY_SCHEDULE.startDefaults),
-    startExceptions: data.startExceptions || {},
+    startDefaults: Object.fromEntries(
+      Object.entries(normalizeWeekMap(data.startDefaults, EMPTY_SCHEDULE.startDefaults))
+        .map(([key, value]) => [key, normalizeTime(value, '09:00')])
+    ),
+    startExceptions: Object.fromEntries(
+      Object.entries(data.startExceptions || {})
+        .map(([key, value]) => [key, normalizeTime(value, '09:00')])
+    ),
     lunchDefaults: normalizeWeekMap(data.lunchDefaults, EMPTY_SCHEDULE.lunchDefaults),
     lunchExceptions: data.lunchExceptions || {},
   };
@@ -60,8 +112,9 @@ export function normalizeSchedule(data = {}) {
 
 export function getEndTime(startTime, effectiveHours, lunchHours) {
   if (!startTime || effectiveHours <= 0) return '';
-  const [hours, minutes] = startTime.split(':').map(Number);
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return '';
+  const validStart = normalizeTime(startTime, '');
+  if (!validStart) return '';
+  const [hours, minutes] = validStart.split(':').map(Number);
   const totalMinutes = hours * 60 + minutes + Math.round((Number(effectiveHours) + Number(lunchHours || 0)) * 60);
   const normalized = ((totalMinutes % 1440) + 1440) % 1440;
   return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
@@ -73,7 +126,7 @@ export function getWeeklyLimit() {
 
 export function isIntensiveWorkDate(schedule, dateKey) {
   return schedule.intensiveWork === true
-    && Boolean(schedule.intensiveStartDate)
+    && isValidIsoDate(schedule.intensiveStartDate)
     && dateKey >= schedule.intensiveStartDate;
 }
 
@@ -135,7 +188,7 @@ export function calculateMonth(schedule, date, getHoliday = () => null) {
         : hasException
           ? scheduledHours === 0 ? 'holiday' : 'exception'
           : 'default';
-    const start = normalized.startExceptions[dateKey] || normalized.startDefaults[dayOfWeek] || '09:00';
+    const start = normalizeTime(normalized.startExceptions[dateKey] || normalized.startDefaults[dayOfWeek], '09:00');
     const lunch = Number(normalized.lunchExceptions[dateKey] ?? normalized.lunchDefaults[dayOfWeek] ?? 1);
     const end = getEndTime(start, effectiveHours, lunch);
 
