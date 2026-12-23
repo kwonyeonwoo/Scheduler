@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
+import packageJson from '../package.json';
 import { auth, db, isFirebaseConfigured, missingFirebaseConfig } from './lib/firebase';
 import { getHoliday } from './lib/holidays';
 import {
@@ -24,6 +25,8 @@ import {
   signOut 
 } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
+
+const APP_VERSION = packageJson.version;
 
 export default function SchedulerPage() {
   const [user, setUser] = useState(null);
@@ -377,6 +380,7 @@ export default function SchedulerPage() {
               {authMode === 'login' ? 'Need an account? Join' : 'Already have an account? Login'}
             </button>
           </div>
+          <p className="text-center text-[11px] font-bold text-slate-400">v{APP_VERSION}</p>
         </div>
       </div>
     );
@@ -908,6 +912,10 @@ export default function SchedulerPage() {
             </div>
           </div>
         )}
+
+        <footer className="pt-4 pb-24 lg:pb-4 text-center text-[11px] font-bold text-slate-400">
+          TIME KEEPER v{APP_VERSION}
+        </footer>
       </div>
     </div>
   );
