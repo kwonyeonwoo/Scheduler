@@ -217,3 +217,70 @@ export function calculateMonth(schedule, date, getHoliday = () => null) {
     hourlyWage: WAGES[normalized.workplaceType],
   };
 }
+
+export function clearMonthExceptions(schedule, year, month) {
+  const normalized = normalizeSchedule(schedule);
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  const filterMonth = (map) => Object.fromEntries(
+    Object.entries(map || {}).filter(([dateKey]) => !dateKey.startsWith(prefix))
+  );
+  return normalizeSchedule({
+    ...normalized,
+    exceptions: filterMonth(normalized.exceptions),
+    startExceptions: filterMonth(normalized.startExceptions),
+    lunchExceptions: filterMonth(normalized.lunchExceptions),
+  });
+}
+
+export function applyDateRangeSchedule(schedule, options = {}) {
+  const {
+    rangeStart = '',
+    rangeEnd = '',
+    asOff = false,
+    useDefaultHours = true,
+    rangeHours = 8,
+    rangeStartTime = '09:00',
+    rangeLunch = '1.0',
+    weekdaysOnly = true,
+  } = options;
+
+  if (!isValidIsoDate(rangeStart) || !isValidIsoDate(rangeEnd) || rangeStart > rangeEnd) {
+    return null;
+  }
+
+  const normalized = normalizeSchedule(schedule);
+  const validStartTime = normalizeTime(rangeStartTime, '09:00');
+  const exceptions = { ...normalized.exceptions };
+  const startExceptions = { ...normalized.startExceptions };
+  const lunchExceptions = { ...normalized.lunchExceptions };
+  const cursor = new Date(`${rangeStart}T00:00:00`);
+  const end = new Date(`${rangeEnd}T00:00:00`);
+  let applied = 0;
+
+  while (cursor <= end && applied < 120) {
+    const dayOfWeek = cursor.getDay();
+    if (!weekdaysOnly || (dayOfWeek !== 0 && dayOfWeek !== 6)) {
+      const dateKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+      if (asOff) {
+        exceptions[dateKey] = 0;
+      } else if (useDefaultHours) {
+        // Remove overriding date exception so the weekday default hours (and holiday rules) apply.
+        delete exceptions[dateKey];
+      } else {
+        exceptions[dateKey] = clampHours(rangeHours);
+      }
+      startExceptions[dateKey] = validStartTime;
+      lunchExceptions[dateKey] = rangeLunch;
+      applied += 1;
+    }
+    cursor.setDate(cursor.getDate() + 1);
+  }
+
+  return normalizeSchedule({
+    ...normalized,
+    exceptions,
+    startExceptions,
+    lunchExceptions,
+  });
+}
+
