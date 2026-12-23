@@ -12,7 +12,9 @@ import {
   SEMESTER_MAX_HOURS,
   calculateMonth,
   clampHours,
+  isValidIsoDate,
   normalizeSchedule,
+  normalizeTime,
 } from './lib/schedule';
 import { 
   onAuthStateChanged, 
@@ -37,13 +39,14 @@ export default function SchedulerPage() {
   const [state, setState] = useState(() => normalizeSchedule(EMPTY_SCHEDULE));
   const stateRef = useRef(normalizeSchedule(EMPTY_SCHEDULE));
   const lastSavedStateRef = useRef(normalizeSchedule(EMPTY_SCHEDULE));
-  const saveQueueRef = useRef(Promise.resolve());
+  const createdAtRef = useRef(null);
+  const offlineTimerRef = useRef(null);
   const saveRevisionRef = useRef(0);
   const pendingSavesRef = useRef(0);
   
   const [teamSchedules, setTeamSchedules] = useState([]);
   const [selectedDay, setSelectedDay] = useState(null);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState('idle');
   const [viewMode, setViewMode] = useState('personal');
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd, setRangeEnd] = useState('');
@@ -65,13 +68,26 @@ export default function SchedulerPage() {
       if (u) {
         setAuthError('');
       } else {
+        if (offlineTimerRef.current) {
+          clearTimeout(offlineTimerRef.current);
+          offlineTimerRef.current = null;
+        }
+        pendingSavesRef.current = 0;
+        createdAtRef.current = null;
+        setSyncStatus('idle');
         const empty = normalizeSchedule(EMPTY_SCHEDULE);
         stateRef.current = empty;
         lastSavedStateRef.current = empty;
         setState(empty);
       }
     });
-    return () => unsub();
+    return () => {
+      if (offlineTimerRef.current) {
+        clearTimeout(offlineTimerRef.current);
+        offlineTimerRef.current = null;
+      }
+      unsub();
+    };
   }, []);
 
   // 2. Data Sync (canonical document ID is the immutable Firebase UID)
@@ -110,7 +126,11 @@ export default function SchedulerPage() {
         if (cancelled) return;
         unsubscribe = onSnapshot(canonicalRef, (snapshot) => {
           if (!snapshot.exists() || snapshot.metadata.hasPendingWrites || pendingSavesRef.current > 0) return;
-          const normalized = normalizeSchedule(snapshot.data());
+          const rawData = snapshot.data();
+          if (typeof rawData.createdAt === 'string' && rawData.createdAt) {
+            createdAtRef.current = rawData.createdAt;
+          }
+          const normalized = normalizeSchedule(rawData);
           stateRef.current = normalized;
           lastSavedStateRef.current = normalized;
           setState(normalized);
@@ -219,48 +239,67 @@ export default function SchedulerPage() {
     [currentDate, teamSchedules]
   );
 
-  const saveState = async (updates) => {
-    if (!user || !db) return;
+  const saveState = (updates) => {
+    if (!user || !db) return Promise.resolve();
     const revision = ++saveRevisionRef.current;
     const nextState = normalizeSchedule({ ...stateRef.current, ...updates });
     stateRef.current = nextState;
     setState(nextState);
     pendingSavesRef.current += 1;
-    setIsSyncing(true);
+    setSyncStatus('syncing');
     setSyncError('');
 
-    saveQueueRef.current = saveQueueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        try {
-          await setDoc(doc(db, 'schedules', user.uid), {
-            ...nextState,
-            ownerUid: user.uid,
-            updatedAt: new Date().toISOString(),
-          });
+    if (offlineTimerRef.current) {
+      clearTimeout(offlineTimerRef.current);
+    }
+    offlineTimerRef.current = setTimeout(() => {
+      if (pendingSavesRef.current > 0) {
+        setSyncStatus('offline');
+      }
+    }, 2500);
+
+    const payload = {
+      ...nextState,
+      ownerUid: user.uid,
+      updatedAt: new Date().toISOString(),
+    };
+    if (createdAtRef.current) {
+      payload.createdAt = createdAtRef.current;
+    }
+
+    return setDoc(doc(db, 'schedules', user.uid), payload)
+      .then(() => {
+        if (saveRevisionRef.current === revision) {
           lastSavedStateRef.current = nextState;
-        } catch (error) {
-          console.error('Save failed:', error);
-          if (saveRevisionRef.current === revision) {
-            stateRef.current = lastSavedStateRef.current;
-            setState(lastSavedStateRef.current);
-            setSyncError('저장에 실패하여 마지막 저장 상태로 되돌렸습니다.');
+        }
+      })
+      .catch((error) => {
+        console.error('Save failed:', error);
+        if (saveRevisionRef.current === revision) {
+          stateRef.current = lastSavedStateRef.current;
+          setState(lastSavedStateRef.current);
+          setSyncError('저장에 실패하여 마지막 저장 상태로 되돌렸습니다.');
+        }
+      })
+      .finally(() => {
+        pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+        if (pendingSavesRef.current === 0) {
+          if (offlineTimerRef.current) {
+            clearTimeout(offlineTimerRef.current);
+            offlineTimerRef.current = null;
           }
-        } finally {
-          pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
-          if (pendingSavesRef.current === 0) setIsSyncing(false);
+          setSyncStatus('idle');
         }
       });
-
-    return saveQueueRef.current;
   };
 
   const applyDateRange = (asOff = false, closeMobile = false) => {
-    if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) {
+    if (!isValidIsoDate(rangeStart) || !isValidIsoDate(rangeEnd) || rangeStart > rangeEnd) {
       setSyncError('시작일과 종료일을 올바르게 선택해 주세요.');
       return;
     }
 
+    const validStartTime = normalizeTime(rangeStartTime, '09:00');
     const exceptions = { ...state.exceptions };
     const startExceptions = { ...state.startExceptions };
     const lunchExceptions = { ...state.lunchExceptions };
@@ -273,7 +312,7 @@ export default function SchedulerPage() {
       if (!weekdaysOnly || (dayOfWeek !== 0 && dayOfWeek !== 6)) {
         const dateKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
         exceptions[dateKey] = asOff ? 0 : clampHours(rangeHours);
-        startExceptions[dateKey] = rangeStartTime;
+        startExceptions[dateKey] = validStartTime;
         lunchExceptions[dateKey] = rangeLunch;
         applied += 1;
       }
@@ -359,19 +398,25 @@ export default function SchedulerPage() {
           </div>
         </div>
 
-        <div className="hidden lg:flex justify-between items-center">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-wrap justify-between items-center gap-3 px-4 sm:px-0">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <div className="flex gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow">
-              <button onClick={() => setViewMode('personal')} className={`px-6 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'personal' ? 'bg-blue-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}>MY</button>
-              <button onClick={() => setViewMode('team')} className={`px-6 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'team' ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}>TEAM</button>
+              <button onClick={() => setViewMode('personal')} className={`px-5 sm:px-6 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${viewMode === 'personal' ? 'bg-blue-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}>MY</button>
+              <button onClick={() => setViewMode('team')} className={`px-5 sm:px-6 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${viewMode === 'team' ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 hover:text-slate-900'}`}>TEAM</button>
             </div>
-            {isSyncing && (
+            {syncStatus === 'syncing' && (
               <div className="flex items-center gap-2 animate-pulse">
                 <div className="w-2 h-2 bg-blue-500 rounded-full"></div>
                 <span className="text-[10px] font-black text-blue-500 uppercase tracking-widest">Syncing...</span>
               </div>
             )}
-            {syncError && <span role="alert" className="text-xs font-bold text-red-400">{syncError}</span>}
+            {syncStatus === 'offline' && (
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 bg-amber-400 rounded-full"></div>
+                <span className="text-[10px] font-black text-amber-600 tracking-wide">오프라인 저장됨</span>
+              </div>
+            )}
+            {syncError && <span role="alert" className="text-xs font-bold text-red-500">{syncError}</span>}
           </div>
         </div>
 
@@ -734,7 +779,7 @@ export default function SchedulerPage() {
                 const finalH = clampHours(inputH);
                 saveState({
                   exceptions: { ...state.exceptions, [selectedDay.dateKey]: finalH },
-                  startExceptions: { ...state.startExceptions, [selectedDay.dateKey]: fd.get('start') },
+                  startExceptions: { ...state.startExceptions, [selectedDay.dateKey]: normalizeTime(String(fd.get('start') || ''), '09:00') },
                   lunchExceptions: { ...state.lunchExceptions, [selectedDay.dateKey]: fd.get('lunch') }
                 });
                 setSelectedDay(null);

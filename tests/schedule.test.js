@@ -10,7 +10,10 @@ import {
   getEndTime,
   getWeeklyLimit,
   isIntensiveWorkDate,
+  isValidIsoDate,
+  isValidTime,
   normalizeSchedule,
+  normalizeTime,
 } from '../app/lib/schedule.js';
 import { getHoliday } from '../app/lib/holidays.js';
 
@@ -86,7 +89,7 @@ test('intensive work removes the monthly cap only from its configured start date
   assert.equal(result.totalAccHours, 160);
 });
 
-test('intensive work without a start date keeps the 80-hour monthly cap', () => {
+test('intensive work without or with a partial start date keeps the 80-hour monthly cap', () => {
   const schedule = normalizeSchedule({
     intensiveWork: true,
     intensiveStartDate: '',
@@ -94,6 +97,24 @@ test('intensive work without a start date keeps the 80-hour monthly cap', () => 
   });
   const result = calculateMonth(schedule, new Date(2026, 6, 1));
   assert.equal(result.totalAccHours, MAX_MONTHLY_HOURS);
+
+  const partial = {
+    intensiveWork: true,
+    intensiveStartDate: '2026',
+    defaults: { 0: 0, 1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 0 },
+  };
+  assert.equal(isIntensiveWorkDate(partial, '2026-07-20'), false);
+  assert.equal(calculateMonth(partial, new Date(2026, 6, 1)).totalAccHours, MAX_MONTHLY_HOURS);
+});
+
+test('date and time helpers reject malformed values and normalize single-digit times', () => {
+  assert.equal(isValidIsoDate('2026-07-01'), true);
+  assert.equal(isValidIsoDate('2026-02-30'), false);
+  assert.equal(isValidIsoDate('2026'), false);
+  assert.equal(isValidTime('09:00'), true);
+  assert.equal(isValidTime('24:00'), false);
+  assert.equal(normalizeTime('9:5'), '09:05');
+  assert.equal(normalizeTime('invalid'), '09:00');
 });
 
 test('the requested 6-10, 13-16, and 25 pattern preserves all 80 entered hours', () => {
